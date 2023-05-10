@@ -1,1 +1,1 @@
-Welcome to the skybrush-ext-aimotionlab wiki!
+Welcome to the Wiki page of the SZTAKI-AIMotionlab skybrush extension. For installation and basic setup, see the readme file. This Wiki page contains information regarding the inner workings of the extension, as well as some basic information about skybrush extensions in general.
