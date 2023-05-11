@@ -1,3 +1,5 @@
+The TCP connection
+------------
 The extension's `run` function listen for incoming TCP connections, and for each one start a task running the function `self.TCP_Server(self, server_stream)`:
 ```python
 await trio.serve_tcp(self.TCP_Server, TCP_PORT)
@@ -31,6 +33,7 @@ The data might include a trajectory file, which will take several consecutive ca
  - does the command take an argument (like the takeoff height for a takeoff command)
  - what kind of argument the command takes (is it a float? is it a string?)
  - does the command take a payload (like a trajectory file)
+ - what function should be called to handle the command
 ```python
 # The dictionary keeping track of valid commands. Should match up for the client and the server, but we validate
 # whether an incoming command is recognized anyway. Layout is like this:
@@ -40,4 +43,103 @@ _tcp_command_dict: Dict[bytes, Tuple[Callable[[Extension, CrazyflieUAV, trio.Soc
     b"land": (land, (False, None), False),  # The command land takes no argument and expects no payload
     b"traj": (traj, (True, str), True),  # The command traj takes a str argument and expects a payload
 }
+```
+These commands are parsed by the `parse` function, which returns a tuple containing the ID of the drone to which the command was addressed (0 for all available drones), the command, and the argument.
+If a command is addressed to a single drone, the extension checks the registry if a drone with that ID can be found. If the answer is yes, a `CrazyflieUAV` object is created to handle the communication with the drone, and the appropriate function (as determined by the command dictionary) is called. As of writing this Wiki page, the recognised commands are _takeoff_, _land_,and _traj_.
+
+The takeoff and land commands
+----------------------
+ These commands are fairly straightforward: They check the uav's state to determine whether the command can be safely completed, and call the CrazyflieUAV object's appropriate function, which in turn controls the high level commander of the drone. They also tell 
+```python
+async def takeoff(self, uav: CrazyflieUAV, server_stream: trio.SocketStream, arg):
+    try:
+        arg = float(arg)
+        if arg < 0.1 or arg > 1.5:
+            arg = 0.5
+            self.log.warning("Takeoff height was out of allowed bounds, taking off to 0.5m")
+        if uav._airborne:
+            self.log.warning(f"Drone {uav.id} is already airborne, takeoff command wasn't dispatched.")
+            await server_stream.send_all(b"Drone is already airborne, takeoff command wasn't dispatched.")
+        else:
+            await uav.takeoff(altitude=arg)
+            await server_stream.send_all(b'Takeoff command dispatched to drone.')
+            self.log.info(f"Takeoff command dispatched to drone {uav.id}.")
+    except ValueError:
+        self.log.warning("Takeoff argument is not a float.")
+
+ async def land(self, uav: CrazyflieUAV, server_stream: trio.SocketStream, arg):
+    if uav._airborne:
+        await uav.land()
+        await server_stream.send_all(b'Land command dispatched to drone.')
+        self.log.info(f"Land command dispatched to drone {uav.id}.")
+    else:
+        self.log.warning(f"Drone {uav.id} is already on the ground, land command wasn't dispatched.")
+        await server_stream.send_all(b"Drone is already on the ground, land command wasn't dispatched.")
+```
+
+The Trajectory command
+----------------------
+The trajectory command carries with it a payload, which is the trajectory file (json format). When this command is received, we need to:
+1. pause the parsing of commands until the whole trajectory file arrived to the TCP server
+2. initiate a hover, so that by the time the trajectory is processed, the drone doesn't shift away from the intended starting point of the trajectory
+3. upload the trajectory to the drone's memory
+4. start the new trajectory
+
+```python
+async def traj(self, uav: CrazyflieUAV, server_stream: trio.SocketStream, arg: bytes):
+    await self.handle_transmission(server_stream)
+    await self.handle_new_traj(uav, server_stream, arg)
+```
+The `handle_transmission` function checks the stream data, and looks for the first `b'{'` character, which identifies the beginning of a json file. It saves whatever is after the `b'{'`, sets `self._transmission_active` and appends incoming messages from the client until one of them ends with the required `b'EOF'`, meaning that the transmission is over and `self._transmission_active` can be cleared, allowing commands to be processed again. 
+
+```python
+async def handle_transmission(self, server_stream: trio.SocketStream):
+    if not self._block_transmission:
+        await server_stream.send_all(b'Transmission of trajectory started.')
+        self.log.info("Transmission of trajectory started.")
+        # Find where the json file begins
+        start_index = self._stream_data.find(b'{')
+        # If the command was 'traj', then a json file must follow. If it doesn't (we can't find the beginning b'{'),
+        # then the command or the file was corrupted.
+        if start_index == -1:
+            self.log.warning("Corrupted trajectory file.")
+            return
+        else:
+            self._traj = self._stream_data[start_index:]
+        self._transmission_active = True  # signal we're in the middle of transmission
+        while not self._traj.endswith(b'_EOF'):  # receive data until we see that the file has ended
+            self._traj += await server_stream.receive_some()  # append the new data to the already received data
+        self._traj = self._traj[:-len(b'_EOF')]  # once finished, remove the EOF indicator
+        self._transmission_active = False  # then signal that the transmission has ended
+        self.log.info("Transmission of trajectory finished.")
+        await server_stream.send_all(b'Transmission of trajectory finished.')
+```
+This process is complicated a bit by the use case where we want to upload the same trajectory to several drones at once. In this case, the body of `self.handle_transmission` should only run once, whereas `self.traj` will be called for every drone. For this purpose, the function `self.handle_new_traj` (which runs _after_ `self.handle_transmission`) sets the variable `self._block_transmission`, and this is only cleared when a new command arrives from the client. This way the transmission is handled only once, and then the trajectory is uploaded to every drone.
+
+Before discussing how the trajectory is uploaded to the drone, we need to discuss how we handle the memory partitions in the drone's trajectory memory. The drone currently has 4096 bytes' worth of trajectory memory, where trajectories can be defined. To each trajectory belongs an ID, which can be used to tell the drone which trajectory to run. When designing the extension we had the following ideas about how trajectories should be handled:
+- The show framework of the skybrush server should be utilized for the ease of use it provides in the Skybrush Live, as well as its convenient gui. The show framework doesn't actually ask which trajectory the drone is traversing, meaning that it will handle the drone's error messages/emergency landings/low battery state/etc; without a care of which trajectory we are using 'under the hood'.
+- In the trajectory memory, two partitions are maintained for two separate trajectories. One is going to be the active trajectory we are traversing at a given moment in time, the other is the partition where we are uploading the new upcoming trajectory.
+- In addition, two lightweight partitions shall be maintained:
+   - One for the storing of the 'dummy' trajectory that we initially start the skybrush show with
+   - A fallback hover trajectory that we return to while trajectory uploading is handled (as mentioned above)
+- The size and address of these partitions is kept in skybrushd.jsonc. If the trajectory memory of the crazyflie is increased, the partitions ought to be modified to be up to date. The two larger partitions where the actual custom trajectories are going to be uploaded have IDs 2 and 3, so we can swap between them like so: `Active_traj_ID = 5 - Active_traj_ID`
+
+To properly maintain these partitions, we only write to the drone's memory using the `write_safely` function, which returns a tuple signaling whether the writing was successful (did the trajectory fit into the intended partition), and where the trajectory begins in the memory:
+```python
+async def write_safely(self, traj_id: int, handler, data) -> Tuple[bool, Union[int, None]]:
+    # Function to upload trajectories to the drone while keeping each trajectory confined to its allotted partition.
+    # Check the configuration: For a particular trajectory ID, what is the starting address of the allowed
+    # partition, and what's its size? Return with info about whether the trajectory fits into the partition, and the
+    # start address. This start address will be slightly different from the beginning of the partition, because the
+    # data written to the partition will begin with the checksum, and only then does the trajectory data begin.
+    start_addr = self._memory_partitions[traj_id]["start"]
+    allowed_size = self._memory_partitions[traj_id]["size"]
+    checksum_length = len(crc32(data))
+    self.log.info(f"Checksum length: {checksum_length}, data length: {len(data)}, allowed size: {allowed_size}")
+    if len(data)+checksum_length <= allowed_size:
+        checksum_length = await write_with_checksum(handler, start_addr, data, only_if_changed=True)
+        # self.log.info(f"Wrote trajectory to address {start_addr}")
+        return True, start_addr+checksum_length
+    else:
+        return False, None
 ```
