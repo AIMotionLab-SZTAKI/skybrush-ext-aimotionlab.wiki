@@ -144,3 +144,44 @@ async def write_safely(self, traj_id: int, handler, data) -> Tuple[bool, Union[i
         return False, None
 ```
 The function achieves this by looking at the config file, checking the memory allocated to it, then comparing it with the size of the data to be written and checksum. A checksum (crc32) is used in order to make sure that we're not uploading a duplicate of the trajectory. The function 'write_with_checksum' will not overwrite the existing data if the checksum of the new data is the same. This checksum is written before the data of the trajectory, meaning that the starting address of the trajectory will be shifted by the length of the checksum.
+
+Now we know everything needed to understand how the handling of trajectories works:
+```python
+async def handle_new_traj(self, uav: CrazyflieUAV, server_stream: trio.SocketStream, arg: bytes):
+....
+    is_valid, is_relative = self.get_traj_type(arg)
+    if uav.is_running_show and uav._airborne and is_valid:
+        cf = uav._get_crazyflie()  # access to protected member
+        # If this is the first trajectory uploaded, we've not yet defined a hover trajectory: do so.
+        if not self._hover_traj_defined[uav.id]:
+            await self.upload_hover(uav)
+        # initiate hover while we switch trajectories so that we don't drift too far
+        await cf.high_level_commander.start_trajectory(1, time_scale=1, relative=True, reversed=False)
+        try:
+            trajectory_memory = await cf.mem.find(MemoryType.TRAJECTORY)
+        except ValueError:
+            raise RuntimeError("Trajectories are not supported on this drone") from None
+        # We may want to load the trajectory from the backup file:
+        trajectory_data = json.loads(self._traj.decode('utf-8'))
+        trajectory = TrajectorySpecification(trajectory_data)
+        data = encode_trajectory(trajectory, encoding=TrajectoryEncoding.COMPRESSED)
+        # The trajectory IDs we upload to are 2 and 3, we swap between them like so:
+        upcoming_traj_ID = 5 - self._active_traj_ID
+        # Try to write the data (at this point we don't know whether it's too long or not, write_safely will tell)
+        write_success, addr = await self.write_safely(upcoming_traj_ID, trajectory_memory, data)
+        if write_success:
+            await cf.high_level_commander.define_trajectory(
+                upcoming_traj_ID, addr=addr, type=TrajectoryType.COMPRESSED)
+            self.log.info(
+                f"Defined trajectory on ID {upcoming_traj_ID} for drone {uav.id}(currently active ID is {self._active_traj_ID}).")
+            await cf.high_level_commander.start_trajectory(upcoming_traj_ID, time_scale=1, relative=is_relative,reversed=False)
+            self.log.info(f"Started trajectory on ID {upcoming_traj_ID} for drone {uav.id}")
+            # We are now playing the trajectory with the new ID: adjust the active ID accordingly.
+            self._active_traj_ID = upcoming_traj_ID
+        else:
+            self.log.warning(f"Trajectory is too long.")
+    else:
+        self.log.warning(f"Drone {uav.id} is not airborne, running a show. Start the hover show to upload trajectories.")
+        await server_stream.send_all(b"Drone is not airborne, running a show. Start the hover show to upload trajectories.")
+    self._block_transmission = True
+```
