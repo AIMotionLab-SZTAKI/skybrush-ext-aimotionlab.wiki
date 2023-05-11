@@ -143,3 +143,4 @@ async def write_safely(self, traj_id: int, handler, data) -> Tuple[bool, Union[i
     else:
         return False, None
 ```
+The function achieves this by looking at the config file, checking the memory allocated to it, then comparing it with the size of the data to be written and checksum. A checksum (crc32) is used in order to make sure that we're not uploading a duplicate of the trajectory. The function 'write_with_checksum' will not overwrite the existing data if the checksum of the new data is the same. This checksum is written before the data of the trajectory, meaning that the starting address of the trajectory will be shifted by the length of the checksum.
