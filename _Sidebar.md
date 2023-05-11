@@ -2,3 +2,4 @@
 - [Anatomy of an extension](https://github.com/AIMotionLab-SZTAKI/skybrush-ext-aimotionlab/wiki/Anatomy-of-an-extension)
 - [Extension metadata and dependencies](https://github.com/AIMotionLab-SZTAKI/skybrush-ext-aimotionlab/wiki/Extension-metadata-and-dependencies)
 - [Accessing core server components from an extension](https://github.com/AIMotionLab-SZTAKI/skybrush-ext-aimotionlab/wiki/Accessing-core-server-components-from-an-extension)
+- [Broadcasting passive objects' pose to the crazyflie drones](https://github.com/AIMotionLab-SZTAKI/skybrush-ext-aimotionlab/wiki/Broadcasting-passive-objects'-pose-to-the-crazyflie-drones)
