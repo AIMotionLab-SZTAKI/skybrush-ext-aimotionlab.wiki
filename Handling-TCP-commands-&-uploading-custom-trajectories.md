@@ -161,7 +161,6 @@ async def handle_new_traj(self, uav: CrazyflieUAV, server_stream: trio.SocketStr
             trajectory_memory = await cf.mem.find(MemoryType.TRAJECTORY)
         except ValueError:
             raise RuntimeError("Trajectories are not supported on this drone") from None
-        # We may want to load the trajectory from the backup file:
         trajectory_data = json.loads(self._traj.decode('utf-8'))
         trajectory = TrajectorySpecification(trajectory_data)
         data = encode_trajectory(trajectory, encoding=TrajectoryEncoding.COMPRESSED)
@@ -185,3 +184,11 @@ async def handle_new_traj(self, uav: CrazyflieUAV, server_stream: trio.SocketStr
         await server_stream.send_all(b"Drone is not airborne, running a show. Start the hover show to upload trajectories.")
     self._block_transmission = True
 ```
+For a trajectory command, the argument is supposed to tell the extension whether the trajectory should be interpreted as relative or absolute. If we determined that the argument fits into one of these categories, and the drone is mid-air in a show, we are allowed to proceed. 
+
+In case we have not defined the fallback trajectory yet (ID of 1), then we should define it here, and switch over to it while we handle longer operations regarding the new trajectory. In the future, if we are convinced that these operations (as well as the calculations that need to be run on the path-planner PC) are fast enough to not be an issue, we may decide to skip this hover. After this, the process is as follows:
+1. create a memory handler that can be used to read from and write to the trajectory memory
+2. from the raw binary representation which we used to transmit the trajectory, decode it and organize it into a dictionary/json object.
+3. this object can now be converted into a TrajectorySpecification object that can be encoded into a format that the drone can read
+4. if we can safely _write_ this data to the memory partition that the upcoming trajectory ID tells us, we are ready to _define_ the trajectory (writing it and defining it are two separate things as can be seen from the code)
+5. with all this done, the trajectory may be started, and the server & client notified about this fact
