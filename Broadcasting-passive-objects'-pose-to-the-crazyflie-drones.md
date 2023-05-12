@@ -1,6 +1,23 @@
 The extension's `run` method subscribes to the signal that gets raised when we receive a motion capture frame. 
-We do this by entering the context manager `signals.use`. In this context, when we receive the signal, the function `partial(self._on_motion_capture_frame_received, handler=frame_handler)` gets called. We make sure to not exit the context by calling a function that doesn't ever return normally (like await sleep_forever() or the tcp server function). The function `partial(self._on_motion_capture_frame_received, handler=frame_handler)` is a so-called partial function, that calls `self._on_motion_capture_frame_received` with the keyword argument
-`handler` set to `frame_handler`. `self._on_motion_capture_frame_received`  looks like this by default:
+We do this by entering the context manager `signals.use`. In this context, when we receive the signal, the function `partial(self._on_motion_capture_frame_received, handler=frame_handler)` gets called. 
+```python
+with ExitStack() as stack:
+    # create a dedicated mocap frame handler
+    frame_handler = AiMotionMocapFrameHandler(broadcast, port, channel)
+    # subscribe to the motion capture frame signal
+    stack.enter_context(
+        signals.use(
+            {
+                "motion_capture:frame": partial(
+                    self._on_motion_capture_frame_received,
+                    handler=frame_handler,
+                )
+            }
+        )
+    )
+    await trio.serve_tcp(self.TCP_Server, TCP_PORT)
+```
+We make sure to not exit the context by calling a function that doesn't ever return normally (like `await sleep_forever()` or the tcp server function). The function `partial(self._on_motion_capture_frame_received, handler=frame_handler)` is a so-called partial function, that calls `self._on_motion_capture_frame_received` with the keyword argument `handler` set to `frame_handler`, so that only the rest of the arguments need to be set. `self._on_motion_capture_frame_received`  looks like this by default:
 ```python
 def _on_motion_capture_frame_received(
         self,
