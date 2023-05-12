@@ -1,0 +1,1 @@
+As mentioned, the extension listens for incoming commands on a TCP port. The job of the client is to connect to this TCP port and send commands that fit the command framework expected by the server (for reminder, this is what a command has to look like: `b'CMDSTART_ID_command_argument(optional)_payload(optional)_EOF'`
