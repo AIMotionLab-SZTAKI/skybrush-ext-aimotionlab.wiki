@@ -29,7 +29,7 @@ async def TCP_Server(self, server_stream: trio.SocketStream):
         except Exception as exc:
             self.log.warning(f"TCP server crashed: {exc!r}")
 ```
-The data might include a trajectory file, which will take several consecutive calls of `receive_some()` to read, which means that not every `receive_some()` will be a full command message. To indicate this, when a trajectory is being sent, we set `self._transmission_active` when a trajectory starts being transmitted, and unset it when the transmission is complete. When we get a message from the client, but it's in the middle of the transmission, we don't try to parse a message as if it were a normal command. Speaking of _normal commands_ and _parsing_, the extension expects incoming commands to match a certain footprint, which looks like this:`b'CMDSTART_command_argument(optional)_payload(optional)_EOF'`. Recognised commands are stored in a dictionary along with the following information: 
+The data might include a trajectory file, which can take several consecutive calls of `receive_some()` to read, which means that not every `receive_some()` will be a full command message. To indicate this, we set `self._transmission_active` when a trajectory starts being transmitted, and unset it when the transmission is complete. When we get a message from the client, but it's in the middle of the transmission, we don't try to parse a message as if it were a normal command. Speaking of _normal commands_ and _parsing_, the extension expects incoming commands to match a certain footprint, which looks like this:`b'CMDSTART_command_argument(optional)_payload(optional)_EOF'`. Recognised commands are stored in a dictionary along with the following information: 
  - does the command take an argument (like the takeoff height for a takeoff command)
  - what kind of argument the command takes (is it a float? is it a string?)
  - does the command take a payload (like a trajectory file)
@@ -45,11 +45,11 @@ _tcp_command_dict: Dict[bytes, Tuple[Callable[[Extension, CrazyflieUAV, trio.Soc
 }
 ```
 These commands are parsed by the `parse` function, which returns a tuple containing the ID of the drone to which the command was addressed (0 for all available drones), the command, and the argument.
-If a command is addressed to a single drone, the extension checks the registry if a drone with that ID can be found. If the answer is yes, a `CrazyflieUAV` object is created to handle the communication with the drone, and the appropriate function (as determined by the command dictionary) is called. As of writing this Wiki page, the recognised commands are _takeoff_, _land_,and _traj_.
+If a command is addressed to a single drone, the extension checks the registry if a drone with that ID can be found. If the answer is yes, a `CrazyflieUAV` object is created to handle the communication with the drone, and the appropriate function (as determined by the command dictionary) is called. As of writing this Wiki page, the recognised commands are _takeoff_, _land_, and _traj_.
 
 The takeoff and land commands
 ----------------------
- These commands are fairly straightforward: They check the uav's state to determine whether the command can be safely completed, and call the CrazyflieUAV object's appropriate function, which in turn controls the high level commander of the drone. They also tell 
+ These commands are fairly straightforward: They check the uav's state to determine whether the command can be safely completed, and call the CrazyflieUAV object's appropriate function, which in turn controls the high level commander of the drone. They also print feedback messages to the server and the client to let the user know how the command he sent is doing.
 ```python
 async def takeoff(self, uav: CrazyflieUAV, server_stream: trio.SocketStream, arg):
     try:
@@ -80,7 +80,7 @@ async def takeoff(self, uav: CrazyflieUAV, server_stream: trio.SocketStream, arg
 The Trajectory command
 ----------------------
 The trajectory command carries with it a payload, which is the trajectory file (json format). When this command is received, we need to:
-1. pause the parsing of commands until the whole trajectory file arrived to the TCP server
+1. pause the parsing of commands until the whole trajectory file arrives to the TCP server
 2. initiate a hover, so that by the time the trajectory is processed, the drone doesn't shift away from the intended starting point of the trajectory
 3. upload the trajectory to the drone's memory
 4. start the new trajectory
@@ -114,7 +114,7 @@ async def handle_transmission(self, server_stream: trio.SocketStream):
         self.log.info("Transmission of trajectory finished.")
         await server_stream.send_all(b'Transmission of trajectory finished.')
 ```
-This process is complicated a bit by the use case where we want to upload the same trajectory to several drones at once. In this case, the body of `self.handle_transmission` should only run once, whereas `self.traj` will be called for every drone. For this purpose, the function `self.handle_new_traj` (which runs _after_ `self.handle_transmission`) sets the variable `self._block_transmission`, and this is only cleared when a new command arrives from the client. This way the transmission is handled only once, and then the trajectory is uploaded to every drone.
+This process is complicated a bit by the use case where we want to upload the same trajectory to several drones at once. In this case, the body of `self.handle_transmission` should only run once, whereas `self.traj` will be called for every drone. For this purpose, the function `self.handle_new_traj` (which runs _after_ `self.handle_transmission`) sets the variable `self._block_transmission`, and this is only cleared when a new command arrives from the client. This way the transmission is handled only once, and then the trajectory is uploaded to every drone. Likely this could be handled more gracefully, however, that would require restructuring how trajectories are handled (TODO).
 
 Before discussing how the trajectory is uploaded to the drone, we need to discuss how we handle the memory partitions in the drone's trajectory memory. The drone currently has 4096 bytes' worth of trajectory memory, where trajectories can be defined. To each trajectory belongs an ID, which can be used to tell the drone which trajectory to run. When designing the extension we had the following ideas about how trajectories should be handled:
 - The show framework of the skybrush server should be utilized for the ease of use it provides in the Skybrush Live, as well as its convenient gui. The show framework doesn't actually ask which trajectory the drone is traversing, meaning that it will handle the drone's error messages/emergency landings/low battery state/etc; without a care of which trajectory we are using 'under the hood'.
