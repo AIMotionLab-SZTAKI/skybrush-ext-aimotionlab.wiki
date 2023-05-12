@@ -1,6 +1,6 @@
 The TCP connection
 ------------
-The extension's `run` function listen for incoming TCP connections, and for each one start a task running the function `self.TCP_Server(self, server_stream)`:
+The extension's `run` function listen for incoming TCP connections, and for each connected [client](https://github.com/AIMotionLab-SZTAKI/skybrush-ext-aimotionlab/wiki/The-TCP-client) start a task running the function `self.TCP_Server(self, server_stream)`:
 ```python
 await trio.serve_tcp(self.TCP_Server, TCP_PORT)
 ```
@@ -29,7 +29,7 @@ async def TCP_Server(self, server_stream: trio.SocketStream):
         except Exception as exc:
             self.log.warning(f"TCP server crashed: {exc!r}")
 ```
-The data might include a trajectory file, which can take several consecutive calls of `receive_some()` to read, which means that not every `receive_some()` will be a full command message. To indicate this, we set `self._transmission_active` when a trajectory starts being transmitted, and unset it when the transmission is complete. When we get a message from the client, but it's in the middle of the transmission, we don't try to parse a message as if it were a normal command. Speaking of _normal commands_ and _parsing_, the extension expects incoming commands to match a certain footprint, which looks like this:`b'CMDSTART_ID_command_argument(optional)_payload(optional)_EOF'`. Recognised commands are stored in a dictionary along with the following information: 
+The data might include a trajectory file, which can take several consecutive calls of `receive_some()` to read, which means that not every `receive_some()` will be a full command message. To indicate this, we set `self._transmission_active` when a trajectory starts being transmitted, and unset it when the transmission is complete. When we get a message from the [client](https://github.com/AIMotionLab-SZTAKI/skybrush-ext-aimotionlab/wiki/The-TCP-client), but it's in the middle of the transmission, we don't try to parse a message as if it were a normal command. Speaking of _normal commands_ and _parsing_, the extension expects incoming commands to match a certain footprint, which looks like this:`b'CMDSTART_ID_command_argument(optional)_payload(optional)_EOF'`. Recognised commands are stored in a dictionary along with the following information: 
  - does the command take an argument (like the takeoff height for a takeoff command)
  - what kind of argument the command takes (is it a float? is it a string?)
  - does the command take a payload (like a trajectory file)
@@ -49,7 +49,7 @@ If a command is addressed to a single drone, the extension checks the registry i
 
 The takeoff and land commands
 ----------------------
- These commands are fairly straightforward: They check the uav's state to determine whether the command can be safely completed, and call the CrazyflieUAV object's appropriate function, which in turn controls the high level commander of the drone. They also print feedback messages to the server and the client to let the user know how the command he sent is doing.
+ These commands are fairly straightforward: They check the uav's state to determine whether the command can be safely completed, and call the CrazyflieUAV object's appropriate function, which in turn controls the high level commander of the drone. They also print feedback messages to the server and the [client](https://github.com/AIMotionLab-SZTAKI/skybrush-ext-aimotionlab/wiki/The-TCP-client) to let the user know how the command he sent is doing.
 ```python
 async def takeoff(self, uav: CrazyflieUAV, server_stream: trio.SocketStream, arg):
     try:
@@ -90,7 +90,7 @@ async def traj(self, uav: CrazyflieUAV, server_stream: trio.SocketStream, arg: b
     await self.handle_transmission(server_stream)
     await self.handle_new_traj(uav, server_stream, arg)
 ```
-The `handle_transmission` function checks the stream data, and looks for the first `b'{'` character, which identifies the beginning of a json file. It saves whatever is after the `b'{'`, sets `self._transmission_active` and appends incoming messages from the client until one of them ends with the required `b'EOF'`, meaning that the transmission is over and `self._transmission_active` can be cleared, allowing commands to be processed again. 
+The `handle_transmission` function checks the stream data, and looks for the first `b'{'` character, which identifies the beginning of a json file. It saves whatever is after the `b'{'`, sets `self._transmission_active` and appends incoming messages from the [client](https://github.com/AIMotionLab-SZTAKI/skybrush-ext-aimotionlab/wiki/The-TCP-client) until one of them ends with the required `b'EOF'`, meaning that the transmission is over and `self._transmission_active` can be cleared, allowing commands to be processed again. 
 
 ```python
 async def handle_transmission(self, server_stream: trio.SocketStream):
@@ -114,7 +114,7 @@ async def handle_transmission(self, server_stream: trio.SocketStream):
         self.log.info("Transmission of trajectory finished.")
         await server_stream.send_all(b'Transmission of trajectory finished.')
 ```
-This process is complicated a bit by the use case where we want to upload the same trajectory to several drones at once. In this case, the body of `self.handle_transmission` should only run once, whereas `self.traj` will be called for every drone. For this purpose, the function `self.handle_new_traj` (which runs _after_ `self.handle_transmission`) sets the variable `self._block_transmission`, and this is only cleared when a new command arrives from the client. This way the transmission is handled only once, and then the trajectory is uploaded to every drone. Likely this could be handled more gracefully, however, that would require restructuring how trajectories are handled (TODO).
+This process is complicated a bit by the use case where we want to upload the same trajectory to several drones at once. In this case, the body of `self.handle_transmission` should only run once, whereas `self.traj` will be called for every drone. For this purpose, the function `self.handle_new_traj` (which runs _after_ `self.handle_transmission`) sets the variable `self._block_transmission`, and this is only cleared when a new command arrives from the [client](https://github.com/AIMotionLab-SZTAKI/skybrush-ext-aimotionlab/wiki/The-TCP-client). This way the transmission is handled only once, and then the trajectory is uploaded to every drone. Likely this could be handled more gracefully, however, that would require restructuring how trajectories are handled (TODO).
 
 Before discussing how the trajectory is uploaded to the drone, we need to discuss how we handle the memory partitions in the drone's trajectory memory. The drone currently has 4096 bytes' worth of trajectory memory, where trajectories can be defined. To each trajectory belongs an ID, which can be used to tell the drone which trajectory to run. When designing the extension we had the following ideas about how trajectories should be handled:
 - The show framework of the skybrush server should be utilized for the ease of use it provides in the Skybrush Live, as well as its convenient gui. The show framework doesn't actually ask which trajectory the drone is traversing, meaning that it will handle the drone's error messages/emergency landings/low battery state/etc; without a care of which trajectory we are using 'under the hood'.
@@ -191,4 +191,4 @@ In case we have not defined the fallback trajectory yet (ID of 1), then we shoul
 2. from the raw binary representation which we used to transmit the trajectory, decode it and organize it into a dictionary/json object.
 3. this object can now be converted into a TrajectorySpecification object that can be encoded into a format that the drone can read
 4. if we can safely _write_ this data to the memory partition that the upcoming trajectory ID tells us, we are ready to _define_ the trajectory (writing it and defining it are two separate things as can be seen from the code)
-5. with all this done, the trajectory may be started, and the server & client notified about this fact
+5. with all this done, the trajectory may be started, and the server & [client](https://github.com/AIMotionLab-SZTAKI/skybrush-ext-aimotionlab/wiki/The-TCP-client) notified about this fact
