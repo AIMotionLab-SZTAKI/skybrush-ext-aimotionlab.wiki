@@ -9,25 +9,22 @@ This function runs in an infinite loop, trying to read incoming data.
 async def TCP_Server(self, server_stream: trio.SocketStream):
     ....
     while True:
-        try:
-            self._stream_data: bytes = await server_stream.receive_some()
-            if not self._stream_data:
-                break
-            # If we're not in the middle of a trajectory's transition, we can handle commands:
-            if not self._transmission_active:
+        if not self._transmission_active:
+            try:
+                self._stream_data: bytes = await server_stream.receive_some()
+                if not self._stream_data:
+                    break
                 ID, cmd, arg = self.parse(self._stream_data, self._tcp_command_dict)
-                ....
                 # Allow trajectory transmission. This is then blocked after a trajectory is handled to avoid
-                # unnecessarily uploading a trajectory several times when we transmit the trajectory to several drones at once.
+                # unnecessarily uploading a trajectory several times when we transmit the trajectory to several
+                # drones at once.
                 self._block_transmission = False
                 if int(ID) == 0:
                     await self.cmd_to_all_drones(cmd, server_stream, arg)
                 else:
                     await self.cmd_to_single_drone(cmd, ID, server_stream, arg)
-            else:
-                pass
-        except Exception as exc:
-            self.log.warning(f"TCP server crashed: {exc!r}")
+            except Exception as exc:
+                self.log.warning(f"TCP server crashed: {exc!r}")
 ```
 The data might include a trajectory file, which can take several consecutive calls of `receive_some()` to read, which means that not every `receive_some()` will be a full command message. To indicate this, we set `self._transmission_active` when a trajectory starts being transmitted, and unset it when the transmission is complete. When we get a message from the [client](https://github.com/AIMotionLab-SZTAKI/skybrush-ext-aimotionlab/wiki/The-TCP-client), but it's in the middle of the transmission, we don't try to parse a message as if it were a normal command. Speaking of _normal commands_ and _parsing_, the extension expects incoming commands to match a certain footprint, which looks like this:`b'CMDSTART_ID_command_argument(optional)_payload(optional)_EOF'`. Recognised commands are stored in a dictionary along with the following information: 
  - does the command take an argument (like the takeoff height for a takeoff command)
@@ -42,10 +39,11 @@ _tcp_command_dict: Dict[bytes, Tuple[Callable[[Extension, CrazyflieUAV, trio.Soc
     b"takeoff": (takeoff, (True, float), False),  # The command takeoff takes a float argument and expects no payload
     b"land": (land, (False, None), False),  # The command land takes no argument and expects no payload
     b"traj": (traj, (True, str), True),  # The command traj takes a str argument and expects a payload
+    b"hover": (hover, (False, None), False),
 }
 ```
 These commands are parsed by the `parse` function, which returns a tuple containing the ID of the drone to which the command was addressed (0 for all available drones), the command, and the argument.
-If a command is addressed to a single drone, the extension checks the registry if a drone with that ID can be found. If the answer is yes, a `CrazyflieUAV` object is created to handle the communication with the drone, and the appropriate function (as determined by the command dictionary) is called. As of writing this Wiki page, the recognised commands are _takeoff_, _land_, and _traj_.
+If a command is addressed to a single drone, the extension checks the registry if a drone with that ID can be found. If the answer is yes, a `CrazyflieUAV` object is created to handle the communication with the drone, and the appropriate function (as determined by the command dictionary) is called. As of writing this Wiki page, the recognised commands are _takeoff_, _land_, _hover_, and _traj_.
 
 The takeoff and land commands
 ----------------------
